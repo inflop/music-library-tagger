@@ -124,8 +124,11 @@ Then, after approval, run a **pilot** on 1 simple album + 1 box with the plan fi
 editing plan.json (the plan that was reviewed must be the plan that runs):
 `… --plan <plan.json> --albums "Red,Discipline"` (titles or `album_path`, case ignored,
 comma separated or repeated) or `--limit 2` for the first two albums. A dry run takes the same
-flags. Show before/after tags and file layout, and only then apply the full plan. Each run writes
-its own backup to `<ROOT>/.music-tagger/tags_backup_*.json`, covering only the albums it touched.
+flags. Show before/after tags and file layout. Then ask the user with `AskUserQuestion`, with
+**"Apply plan for all (Recommended)" as the first option, pre-selected**, versus "Pilot only —
+stop here". Only on "apply for all" run the full plan (`--plan <plan.json>`, no filter). Do not
+make the user type the confirmation by hand. Each run writes its own backup to
+`<ROOT>/.music-tagger/tags_backup_*.json`, covering only the albums it touched.
 
 ## Phase 7 — Verify & report
 
@@ -133,6 +136,25 @@ Re-run `analyze.py` and confirm names/years/discs/covers are consistent. Tell th
 - to trigger a **full rescan** in their server,
 - optional Navidrome tip: set `CoverArtPriority = cover.*, front.*, embedded` if they want the
   folder cover.jpg to win over embedded art for album thumbnails.
+
+## Phase 8 — Clean up
+
+Last step. Ask the user with `AskUserQuestion`, with these options (the first one is the default,
+**pre-selected**):
+1. **"Delete all tool files (Recommended)"**: remove the whole `<ROOT>/.music-tagger/` folder and
+   `<ROOT>/PLAN-TAGI.md`. This also removes the tag backups, so **undo (`--restore`) is no longer
+   possible** after this. Say so explicitly in the question.
+2. **"Delete working files, keep backups"**: remove `analysis.json`, `plan.json`, `covers/`, the
+   preview/contact sheet (if saved to disk) and `PLAN-TAGI.md`. Keep `tags_backup_*.json` and
+   `tags_backup_*_art/`, so undo still works.
+3. **"Keep everything"**: remove nothing.
+
+Whatever the choice, **never delete `cover.jpg` or other images that `apply_plan.py` wrote into the
+album folders**. They are the result of the job.
+
+Delete only the paths listed for the chosen option. Do not delete anything else in `<ROOT>`. Afterwards,
+tell the user which paths were removed and which were kept, and if the backups were removed, say that
+undo is no longer available.
 
 ## Restore
 

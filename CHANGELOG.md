@@ -6,6 +6,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Skill, Phase 6: after the pilot the user is asked (`AskUserQuestion`) whether to apply the plan
+  to all albums or stop at the pilot. "Apply plan for all" is pre-selected, so there is no need to
+  type `run for all`.
+- Skill, new Phase 8: the last step asks what to clean up. The default, pre-selected option
+  deletes the whole `.music-tagger/` folder and `PLAN-TAGI.md`, which also removes the tag backups
+  (undo is then no longer possible). Other options: delete only working files and keep backups, or
+  keep everything. `cover.jpg` files written into album folders are always kept.
+
 ## [1.2.0] - 2026-10-09
 
 ### Added
