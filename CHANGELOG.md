@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-23
+
 ### Changed
 - Skill, Phase 6: after the pilot the user is asked (`AskUserQuestion`) whether to apply the plan
   to all albums or stop at the pilot. "Apply plan for all" is pre-selected, so there is no need to
