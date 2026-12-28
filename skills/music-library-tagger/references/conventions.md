@@ -108,6 +108,16 @@ as follows when it writes:
   `cover.jpg` and embed it into that disc's tracks; keep the whole-album front as the album's
   `cover.jpg`.
 
+## File names
+
+- Renaming happens only with the user's consent (`options.rename_pattern`). Tokens: `{nn}` (track
+  number; `{nnn}` sets a wider minimum), `{title}`, `{ext}`. Default: `{nn}. {title}.{ext}`.
+- Number width: at least 2 digits, 3 on a disc of 100-999 tracks, 4 from 1000. Each disc on its own.
+- Characters Windows forbids are changed in the file name only: `:` becomes ` - `, `/ \ |` become
+  `-`, `"` becomes `'`, `< >` become `( )`, `? *` are dropped. The title tag keeps the original.
+- Nothing is overwritten; colliding names stop the run before anything changes.
+- Folders, playlists and `.cue` files are never changed.
+
 ## Title styling
 
 - Canonical styling matches official releases: lowercase articles/prepositions/conjunctions

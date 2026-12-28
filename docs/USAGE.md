@@ -40,6 +40,16 @@ You get `PLAN-TAGI.md`: per-album target table (title, year, disc numbering, gen
 strategy, disc-art redistribution map, and `⚠` on every value that differs from what your
 files currently say. Read it. Change anything you disagree with before approving.
 
+### File names
+
+If file names do not match the verified data, you see `current -> proposed` and are asked whether
+to rename, with `{nn}. {title}.{ext}` (default), `{nn} - {title}.{ext}`, `{nn} {title}.{ext}`, your
+own pattern, or keeping the names. Playlists and `.cue` files are not updated. To preview by hand:
+
+```bash
+python apply_plan.py --plan .music-tagger/plan.json --dry-run --preview-names "{nn}. {title}.{ext}"
+```
+
 ## 4. Apply
 
 ```bash
@@ -69,7 +79,8 @@ CoverArtPriority = cover.*, front.*, embedded
 python apply_plan.py --restore .music-tagger/tags_backup_<timestamp>.json
 ```
 
-Text tags are reverted and tool-added artwork removed. Copied images and `cover.jpg` files
+Text tags are reverted, renamed files get their old names back and tool-added artwork is removed.
+After several runs, restore the newest backup first. Copied images and `cover.jpg` files
 are listed in the log; delete them manually if you want a completely clean revert.
 
 ## Troubleshooting

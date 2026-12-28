@@ -73,6 +73,7 @@ G:/Music/King Crimson/
 | **Album artist** | Explicit `TPE2` / `ALBUMARTIST` so albums group reliably |
 | **Genre** | Unified across the collection (or left alone — your call) |
 | **Cover art** | Best square front from the Cover Art Archive or your local scans, embedded **and** written as `cover.jpg`, per-disc art distributed to disc folders |
+| **File names** | Optional: wrong or inconsistent track file names rebuilt from the verified data (`11. I Cried for You.mp3`, or your own pattern) after you approve them |
 | **Junk frames** | `COMM` / `TENC` ripper leftovers stripped (after showing you what they contain) |
 
 ## How it works
@@ -90,7 +91,7 @@ G:/Music/King Crimson/
 
 ## Safety
 
-- **The audio stream is never touched** — only tags (ID3 / Vorbis comments) and artwork.
+- **The audio stream is never touched** — only tags (ID3 / Vorbis comments), artwork and, if you agree, track file names.
 - **Every run backs up the text tags of the files it is about to change first** (all albums in the plan, or only those picked with `--albums` / `--limit`) to `.music-tagger/tags_backup_<ts>.json`; a backup never overwrites an earlier one.
 - **Reversible**: `python apply_plan.py --restore .music-tagger/tags_backup_<ts>.json` (add `--dry-run` to preview it)
 - **Approval gate**: the plan is shown and must be accepted; a dry run and a pilot come first.
@@ -110,6 +111,7 @@ skills/music-library-tagger/
   scripts/analyze.py          # read-only library analysis -> JSON
   scripts/apply_plan.py       # applies plan.json, backs up + restores
   scripts/fetch_cover.py      # Cover Art Archive front-cover fetcher
+  scripts/renaming.py         # track file name patterns and safe renaming
 docs/USAGE.md                 # full walkthrough
 docs/PUBLISHING.md            # how this repo gets published to plugin directories
 ```
