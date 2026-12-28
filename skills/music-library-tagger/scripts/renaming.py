@@ -16,6 +16,10 @@ FORBIDDEN = '<>:"/\\|?*'
 RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com\d|lpt\d)(?=\.|$)")
 
 
+class Stranded(OSError):
+    """A rename failed and some files could not be given their names back."""
+
+
 def check_pattern(pattern):
     """Raise ValueError if `pattern` cannot name the tracks of a disc."""
     literal = TOKEN.sub("", pattern)
@@ -69,6 +73,8 @@ def build_name(pattern, track, width, title, ext):
 def rename_all(pairs):
     """Rename every (source, target) pair of paths, or none of them.
 
+    If undoing a failed run fails too, Stranded names each file left behind.
+
     Two passes through temporary names, so that names can be swapped and a change of
     case alone works on case-insensitive filesystems. Nothing is overwritten.
     """
@@ -81,15 +87,24 @@ def rename_all(pairs):
         os.rename(src, dst)
         done.append((src, dst))
 
+    staged = []
     try:
-        staged = []
         for src, dst in pairs:
             tmp = os.path.join(os.path.dirname(src), ".mlt-%s.tmp" % uuid.uuid4().hex)
             move(src, tmp)
-            staged.append((tmp, dst))
-        for tmp, dst in staged:
+            staged.append((src, tmp, dst))
+        for _, tmp, dst in staged:
             move(tmp, dst)
-    except OSError:
+    except BaseException as error:  # Ctrl+C must not leave temporary names either
+        left = {}  # where a file is now -> the name it had
+        original = {tmp: src for src, tmp, _ in staged}
+        original.update({dst: src for src, _, dst in staged})
         for src, dst in reversed(done):
-            os.rename(dst, src)
+            try:
+                os.rename(dst, src)
+            except OSError:
+                left[dst] = original.get(dst, src)
+        if left:
+            raise Stranded("%s; rename these back by hand:\n%s" % (error, "\n".join(
+                "  %s -> %s" % (now, was) for now, was in left.items()))) from error
         raise

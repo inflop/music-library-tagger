@@ -131,6 +131,10 @@ is padded to the disc's track count (`02`, `002` from 100 tracks); put the disc'
 warns about playlists or `.cue` files, tell the user they are not edited and may stop working.
 If it reports colliding names, fix the plan data or choose another pattern.
 
+Once a pilot has renamed files, **do not edit those albums in plan.json before the full run**: the
+script stops if you do. To correct something, `--restore` the pilot's backup, edit, and run again.
+If you analyze the library again and build a new plan, delete `<ROOT>/.music-tagger/renamed.json`.
+
 ## Phase 5 — Covers
 
 For each album, pick the best front:

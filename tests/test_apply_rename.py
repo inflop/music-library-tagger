@@ -196,5 +196,90 @@ class Restore(Library):
         self.assertEqual(self.title("02.mp3"), "old B")
 
 
+class AcrossRuns(Library):
+    def restore(self, *args, **kw):
+        return self.run_script("--restore", self.backups()[-1], *args, **kw)
+
+    def test_edited_pilot_album_stops_the_run(self):
+        self.apply(self.swap_plan())
+        before = self.state()
+        edited = self.plan([("01.mp3", 2, "fixed A"), ("02.mp3", 1, "new B")],
+                           pattern="{nn}.{ext}")
+        self.assertIn("renamed.json", self.apply(edited, ok=False))
+        self.assertEqual(self.state(), before)
+
+    def test_blocked_restore_stays_pending(self):
+        self.apply(self.plan())
+        (self.disc / "01.mp3").write_bytes(b"new arrival")
+        self.restore()
+        self.restore()
+        self.assertEqual((self.disc / "01.mp3").read_bytes(), b"new arrival")
+        (self.disc / "01.mp3").unlink()
+        self.restore()
+        self.assertEqual(self.title("01.mp3"), "old A")
+        self.assertNotIn("01. Red.mp3", self.names())
+
+    def test_restoring_the_second_run_keeps_the_first_findable(self):
+        first = self.plan()
+        self.apply(first)
+        second = self.plan(pattern="{nn} - {title}.{ext}")
+        self.apply(second)
+        # Two runs within a second are numbered "_2", which sorts before ".json".
+        newest = max(self.backups(), key=lambda p: p.stat().st_mtime_ns)
+        self.run_script("--restore", newest)
+        out = self.apply(second)
+        self.assertNotIn("missing file", out)
+        self.assertIn("01 - Red.mp3", self.names())
+
+    def interrupted(self, done):
+        """Make the last run look killed: renames recorded as pending, `done` kept."""
+        backup = self.backups()[-1]
+        data = json.loads(backup.read_text(encoding="utf-8"))
+        data["renames_done"] = "pending"
+        backup.write_text(json.dumps(data), encoding="utf-8")
+        (self.root / ".music-tagger" / "renamed.json").unlink()
+        for old, new in data["renames"]:
+            if old not in done:
+                (self.root / new).rename(self.root / old)
+
+    def test_restore_after_interrupted_renaming(self):
+        self.apply(self.plan())
+        self.interrupted(done=[FOLDER + "/01.mp3"])
+        self.restore()
+        self.assertEqual(self.names(), ["01.lrc", "01.mp3", "02.mp3"])
+        self.assertEqual((self.title("01.mp3"), self.title("02.mp3")), ("old A", "old B"))
+
+    def test_restore_after_interrupted_case_change(self):
+        (self.disc / "01.lrc").unlink()
+        (self.disc / "01.mp3").rename(self.disc / "red.mp3")
+        self.apply(self.plan([("red.mp3", 1, "Red")], pattern="{title}.{ext}"))
+        self.interrupted(done=[FOLDER + "/red.mp3"])
+        self.restore()
+        self.assertIn("red.mp3", self.names())
+
+    def test_interrupted_swap_is_not_guessed(self):
+        self.apply(self.swap_plan())
+        self.interrupted(done=[FOLDER + "/01.mp3", FOLDER + "/02.mp3"])
+        before = self.state()
+        self.assertIn("nothing restored", self.restore())
+        self.assertEqual(self.state(), before)
+
+
+class SharedFolder(Library):
+    def two_discs(self, first, second):
+        path = self.plan([("01.mp3", 1, first)])
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["albums"][0]["discs"].append(
+            {"path": FOLDER, "tracks": [{"file": "02.mp3", "track": 1, "title": second}]})
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_collision_between_discs_changes_nothing(self):
+        before = self.state()
+        self.apply(self.two_discs("Intro", "Intro"), ok=False)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.backups(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,40 @@ class RenameAll(unittest.TestCase):
                                  (b, os.path.join(self.tmp, "d.mp3"))])
         self.assertEqual(self.contents(), {"a.mp3": "A", "b.mp3": "B"})
 
+    def failing_rename(self, errors):
+        """os.rename that raises errors[n] on its n-th call."""
+        real, calls = os.rename, []
+
+        def rename(src, dst):
+            calls.append(src)
+            if len(calls) in errors:
+                raise errors[len(calls)]
+            real(src, dst)
+        return mock.patch("os.rename", rename)
+
+    def pairs(self):
+        return [(self.make("a.mp3", "A"), os.path.join(self.tmp, "c.mp3")),
+                (self.make("b.mp3", "B"), os.path.join(self.tmp, "d.mp3"))]
+
+    def test_interrupt_rolls_back(self):
+        pairs = self.pairs()
+        with self.failing_rename({3: KeyboardInterrupt()}), self.assertRaises(KeyboardInterrupt):
+            renaming.rename_all(pairs)
+        self.assertEqual(self.contents(), {"a.mp3": "A", "b.mp3": "B"})
+
+    def test_failed_rollback_goes_on_and_names_what_is_stranded(self):
+        pairs = self.pairs()
+        # The third rename fails, then so does the first step of the rollback.
+        with self.failing_rename({3: OSError("locked"), 4: OSError("still locked")}), \
+                self.assertRaises(renaming.Stranded) as caught:
+            renaming.rename_all(pairs)
+        left = self.contents()
+        self.assertEqual(left.pop("a.mp3"), "A")
+        (tmp, body), = left.items()
+        self.assertEqual(body, "B")
+        self.assertIn(tmp, str(caught.exception))
+        self.assertIn("b.mp3", str(caught.exception))
+
     def test_existing_target_is_never_overwritten(self):
         a = self.make("a.mp3", "A")
         b = self.make("b.mp3", "B")
