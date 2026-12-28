@@ -25,7 +25,7 @@ Test tag changes against a **copy** of a real album folder, never your library.
 
 Any change must preserve these, or it will not be merged:
 
-1. The audio stream is never re-encoded or rewritten — tags and artwork only.
+1. The audio stream is never re-encoded or rewritten — tags, artwork and (on request) track file names only.
 2. `apply_plan.py` writes a full text-tag backup before the first write.
 3. No personal data (name, e-mail, username, machine paths) is ever written into tags,
    filenames or image metadata.

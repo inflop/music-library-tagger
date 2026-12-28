@@ -15,10 +15,17 @@ ID3 (the layout from before other formats existed), so old backups still restore
 The plan is the same for every format: options.id3_version only applies to MP3,
 and options.strip_frames takes ID3 frame ids (mapped to the native field names
 where there are any) or native field names.
-Only tags and artwork are touched -- the audio stream is never re-encoded.
+Only tags, artwork and (on request) track file names are touched -- the audio
+stream is never re-encoded.
+
+With options.rename_pattern (see renaming.py) each track is renamed, after tagging,
+from its "track" and "title"; a same-named .lrc follows it. The backup records the
+renames so --restore undoes them, and <backup dir>/renamed.json remembers them so a
+full run after a pilot finds the pilot's files. Several runs are undone newest first.
 
 Usage:
     python apply_plan.py --plan plan.json [--dry-run] [--albums "Red,Discipline"] [--limit N]
+    python apply_plan.py --plan plan.json --dry-run --preview-names "{nn}. {title}.{ext}"
     python apply_plan.py --restore <backup.json> [--dry-run]
 
 plan.json schema (all paths are RELATIVE to "root", forward slashes ok):
@@ -33,7 +40,8 @@ plan.json schema (all paths are RELATIVE to "root", forward slashes ok):
      "cover_embed": true,
      "cover_folder_jpg": true,
      "cover_max_px": 1400,               # downscale embedded/cover.jpg if larger
-     "move_images_mode": "copy"          # "copy" (safe) or "move"
+     "move_images_mode": "copy",         # "copy" (safe) or "move"
+     "rename_pattern": "{nn}. {title}.{ext}"  # omit to keep file names
   },
   "albums": [
     {
@@ -61,6 +69,7 @@ import os, sys, io, json, time, argparse, shutil, hashlib, stat, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import renaming
 import tagio
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
@@ -140,7 +149,212 @@ def process_cover_bytes(img_path, max_px):
 
 # ------------------------------- backup / restore -------------------------------
 
-def backup_tags(root, plan, backup_path):
+# ------------------------------- file names -------------------------------
+
+JOURNAL = "renamed.json"
+PLAYLIST_EXT = (".m3u", ".m3u8", ".pls", ".cue")
+
+
+def rel_path(*parts):
+    return os.path.normpath(os.path.join(*parts)).replace("\\", "/")
+
+
+def album_hash(album):
+    return hashlib.sha1(json.dumps(album, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def read_journal(bdir):
+    """{plan path: {"now": current path, "album": hash of the plan's album}}."""
+    try:
+        with open(os.path.join(bdir, JOURNAL), encoding="utf-8") as f:
+            files = json.load(f)["files"]
+        return files if isinstance(files, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def write_json(path, data):
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".new", path)
+
+
+def resolve_names(plan, journal):
+    """The plan with each track's file replaced by the name an earlier run gave it.
+
+    Returns (plan, origin) where origin maps a current path to (plan path, album hash).
+    An entry counts only while its album is unchanged in the plan and the file is there;
+    going by the journal, not by which name exists, is what keeps swapped names straight.
+    """
+    root, origin, albums = plan["root"], {}, []
+    for alb in plan["albums"]:
+        digest, discs = album_hash(alb), []
+        for disc in alb["discs"]:
+            tracks = []
+            for tr in disc["tracks"]:
+                planned = rel_path(disc["path"], tr["file"])
+                entry = journal.get(planned)
+                now = planned
+                found = entry.get("now") if isinstance(entry, dict) else None
+                if (isinstance(found, str) and found != planned
+                        and within(root, found) is not None
+                        and os.path.isfile(os.path.join(root, found))):
+                    if entry.get("album") != digest:
+                        # Following the plan's name could tag another track (swapped names).
+                        raise ValueError(
+                            "%s was renamed to %s by an earlier run, and album %r has been "
+                            "edited since. Restore that run's backup first (--restore), or, "
+                            "if this plan comes from a new analysis, delete %s."
+                            % (planned, found, alb.get("album"), JOURNAL))
+                    now = found
+                    tr = dict(tr, file=os.path.basename(now))
+                origin[now] = (planned, digest)
+                tracks.append(tr)
+            discs.append(dict(disc, tracks=tracks))
+        albums.append(dict(alb, discs=discs))
+    return dict(plan, albums=albums), origin
+
+
+def plan_renames(plan, pattern):
+    """(pairs, conflicts): root-relative (old, new) names, and why some cannot be used."""
+    root = plan["root"]
+    pairs, conflicts, claimed = [], [], set()
+    folders = {}  # real folder -> its moves; several discs may share one
+    for alb in plan["albums"]:
+        for disc in alb["discs"]:
+            dpath = rp(root, disc["path"])
+            if not os.path.isdir(dpath):
+                continue
+            listing = os.listdir(dpath)
+            tracks = disc["tracks"]
+            width = renaming.number_width(max(
+                [len(tracks)] + [int(tr.get(k) or 0) for tr in tracks
+                                 for k in ("track", "track_total")]))
+            moves = []  # (old name, new name) within this folder
+            for tr in tracks:
+                old = tr["file"]
+                path = os.path.join(dpath, old)
+                backend = tagio.backend_for(path)
+                if (backend is None or not os.path.isfile(path)
+                        or unreadable_reason(backend, path)):
+                    continue
+                stem, ext = os.path.splitext(old)
+                new = renaming.build_name(pattern, tr.get("track"), width,
+                                          tr.get("title"), ext[1:])
+                if new is None:
+                    log("  name kept (no track number or title): %s" % rel_path(disc["path"], old))
+                    continue
+                if new == old:
+                    continue
+                moves.append((old, new))
+                for name in listing:
+                    base, side = os.path.splitext(name)
+                    if base == stem and side.lower() == ".lrc":
+                        moves.append((name, os.path.splitext(new)[0] + ".lrc"))
+            folder = folders.setdefault(
+                os.path.normcase(os.path.realpath(dpath)),
+                {"listing": listing, "moves": [], "playlists": {}})
+            for old, new in moves:
+                key = rel_path(disc["path"], old)
+                if key.casefold() not in claimed and old != new:
+                    claimed.add(key.casefold())
+                    folder["moves"].append((disc["path"], old, new))
+                    for name in (disc["path"], alb.get("album_path") or disc["path"]):
+                        folder["playlists"][name] = True
+    warned = set()
+    for folder in folders.values():
+        # Compared without case: NTFS and macOS would treat such names as one file.
+        leaving = {old.casefold() for _, old, _ in folder["moves"]}
+        staying = {name.casefold() for name in folder["listing"]} - leaving
+        targets = set()
+        for path, old, new in folder["moves"]:
+            shown = "%s -> %s" % (rel_path(path, old), new)
+            if new.casefold() in targets:
+                conflicts.append("%s: two files would get this name" % shown)
+            elif new.casefold() in staying:
+                conflicts.append("%s: the name is already taken" % shown)
+            targets.add(new.casefold())
+            pairs.append((rel_path(path, old), rel_path(path, new)))
+        for path in folder["playlists"]:
+            full = rp(root, path)
+            for name in sorted(os.listdir(full)) if os.path.isdir(full) else []:
+                shown = rel_path(path, name)
+                if name.lower().endswith(PLAYLIST_EXT) and shown not in warned:
+                    warned.add(shown)
+                    log("  !! %s is not edited and may stop working after renaming" % shown)
+    return pairs, conflicts
+
+
+def rename_files(root, pairs):
+    renaming.rename_all([(os.path.join(root, a), os.path.join(root, b)) for a, b in pairs])
+
+
+def revert_pairs(root, renames):
+    """(pairs to run as (new, old), (old, new) pairs that cannot get their name back)."""
+    valid, blocked = [], []
+    for item in renames if isinstance(renames, list) else []:
+        try:
+            old, new = item
+            ext = os.path.splitext(old)[1].lower()
+            # within() is asked about the folder only: on Windows it would give a file
+            # the spelling it has on disk, and lose a change of case.
+            folder = within(root, os.path.dirname(old) or ".")
+            if (folder is None or os.path.dirname(old) != os.path.dirname(new)
+                    or os.path.splitext(new)[1].lower() != ext
+                    or ext not in tagio.AUDIO_EXT + (".lrc",)
+                    or os.path.basename(new) in ("", ".", "..")):
+                raise ValueError
+        except (TypeError, ValueError):
+            log("  !! refusing a damaged or unsafe rename entry: %r" % (item,))
+            continue
+        if os.path.isfile(os.path.join(root, new)):
+            valid.append((new, old))
+        else:
+            log("  !! %s is missing, its old name is not restored" % new)
+            blocked.append((old, new))
+    while True:
+        leaving = {new.casefold() for new, _ in valid}
+        taken = [(new, old) for new, old in valid
+                 if os.path.lexists(os.path.join(root, old)) and old.casefold() not in leaving]
+        if not taken:
+            return valid, blocked
+        for new, old in taken:
+            log("  !! %s is taken, %s keeps its name" % (old, new))
+            valid.remove((new, old))
+            blocked.append((old, new))
+
+
+def settle_interrupted(root, renames):
+    """The renames of an interrupted run that did happen, or None if that cannot be told.
+
+    Where one file's old name is another's new name, a name on disk does not say whose
+    file it holds.
+    """
+    try:
+        pairs = [(str(old), str(new)) for old, new in renames]
+        news = [new.casefold() for _, new in pairs]
+        for i, (old, _) in enumerate(pairs):
+            if any(i != j and old.casefold() == new for j, new in enumerate(news)):
+                return None
+
+        def there(rel):
+            # Exact spelling: a change of case alone must be seen.
+            folder = within(root, os.path.dirname(rel) or ".")
+            return (folder is not None and os.path.isdir(folder)
+                    and os.path.basename(rel) in os.listdir(folder))
+
+        done = []
+        for old, new in pairs:
+            if there(new) and not there(old):
+                done.append([old, new])
+            elif not (there(old) and not there(new)):
+                return None
+        return done
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def backup_tags(root, plan, backup_path, renames=()):
     # Artwork cannot live in the JSON, so it goes to a sidecar folder named after
     # the backup file. Images are deduplicated by SHA-1: the same front cover is
     # embedded in every track of an album, and storing it once per track would
@@ -193,6 +407,8 @@ def backup_tags(root, plan, backup_path):
                 if backend.NAME != tagio.LEGACY_FORMAT:
                     entry["format"] = backend.NAME
                 data["files"][os.path.relpath(fpath, root).replace("\\", "/")] = entry
+    if renames:
+        data.update(renames=[list(p) for p in renames], renames_done=False)
     with open(backup_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     log("Backup of %d files (%d distinct artwork images) -> %s"
@@ -275,12 +491,59 @@ def restore(backup_path, dry=False):
     n_art = 0
     legacy = 0
     failed = 0
+    current = {}    # old path -> where a dry run finds the file now
+    blocked = []
+    state, renames = data.get("renames_done"), data.get("renames")
+    if state == "pending":
+        renames = settle_interrupted(root, renames)
+        if renames is None:
+            log("!! renaming was interrupted and it cannot be told which file is which, "
+                "nothing restored. Compare these with the files and set the names right "
+                "by hand, then set \"renames_done\" to false in the backup:")
+            for item in data.get("renames") or []:
+                log("     %r" % (item,))
+            return
+    if state:
+        pairs, waiting = revert_pairs(root, renames)
+        # Their old paths may hold another file by now: leave those tags alone.
+        blocked = [old for old, _ in waiting]
+        if dry:
+            current = {old: new for new, old in pairs}
+            for new, old in pairs:
+                log("  would rename back: %s -> %s" % (new, os.path.basename(old)))
+        else:
+            try:
+                rename_files(root, pairs)
+            except OSError as e:
+                # With swapped names, restoring tags now would hit the wrong files.
+                log("!! could not rename files back, nothing restored: %s" % e)
+                return
+            # What could not be renamed stays pending for the next restore.
+            data["renames"] = [list(pair) for pair in waiting]
+            data["renames_done"] = bool(waiting)
+            write_json(backup_path, data)
+            # I2: the journal is keyed by plan path, not by this run's old names.
+            journal = read_journal(bdir)
+            back = dict(pairs)
+            left = {}
+            for planned, entry in journal.items():
+                now = entry.get("now") if isinstance(entry, dict) else None
+                if isinstance(now, str) and now in back:
+                    if back[now] == planned:
+                        continue
+                    entry = dict(entry, now=back[now])
+                left[planned] = entry
+            if left != journal:
+                write_json(os.path.join(bdir, JOURNAL), {"files": left})
     for rel, info in data["files"].items():
+        if rel in blocked:
+            failed += 1
+            continue
         if not isinstance(info, dict):
             log("  !! skipping %s: its backup entry is not an object" % rel)
             failed += 1
             continue
-        fpath = within(root, rel.replace("/", os.sep))
+        fpath = within(root, current.get(rel, rel).replace("/", os.sep))
         if fpath is None:
             log("  !! refusing path outside the backup root: %s" % rel)
             failed += 1
@@ -534,6 +797,8 @@ def main():
                          "may be repeated): a pilot without editing plan.json")
     ap.add_argument("--limit", type=int, metavar="N",
                     help="only the first N albums of the plan (after --albums)")
+    ap.add_argument("--preview-names", metavar="PATTERN",
+                    help="with --dry-run: list the renames this pattern would make")
     ap.add_argument("--backup-dir", default=None,
                     help="where to write the pre-change backup (default: <root>/.music-tagger)")
     args = ap.parse_args()
@@ -543,6 +808,9 @@ def main():
             ap.error("--albums and --limit select albums of a plan; with --restore the "
                      "backup file decides what is restored")
         restore(args.restore, args.dry_run); return
+
+    if args.preview_names is not None and not args.dry_run:
+        ap.error("--preview-names only previews: add --dry-run")
 
     if not args.plan:
         ap.error("--plan or --restore required")
@@ -560,12 +828,30 @@ def main():
         log("Selected %d of %d albums: %s"
             % (len(plan["albums"]), total, ", ".join(a["album"] for a in plan["albums"])))
 
+    bdir = args.backup_dir or os.path.join(root, ".music-tagger")
+    try:
+        plan, origin = resolve_names(plan, read_journal(bdir))
+    except ValueError as e:
+        ap.error(str(e))
+    pattern = (args.preview_names if args.preview_names is not None
+               else plan.get("options", {}).get("rename_pattern"))
+    pairs = []
+    if pattern is not None:
+        try:
+            renaming.check_pattern(pattern)
+        except ValueError as e:
+            ap.error(str(e))
+        pairs, conflicts = plan_renames(plan, pattern)
+        for old, new in pairs:
+            log("  rename: %s -> %s" % (old, os.path.basename(new)))
+        if conflicts:
+            ap.error("file names collide, nothing was changed:\n  " + "\n  ".join(conflicts))
+
     if not args.dry_run:
-        bdir = args.backup_dir or os.path.join(root, ".music-tagger")
         os.makedirs(bdir, exist_ok=True)
         bpath = new_backup_path(bdir)
         try:
-            backup_tags(root, plan, bpath)
+            backup_tags(root, plan, bpath, pairs)
         except BaseException:
             # The name was reserved before anything was written. An empty or half-written
             # file would pass for a backup and confuse --restore, so take it away.
@@ -578,6 +864,28 @@ def main():
 
     apply(plan, args.dry_run)
 
+    if pairs and not args.dry_run:
+        with open(bpath, encoding="utf-8") as f:
+            data = json.load(f)
+        # Recorded before the first rename, so a killed run can still be undone.
+        data["renames_done"] = "pending"
+        write_json(bpath, data)
+        try:
+            rename_files(root, pairs)
+        except renaming.Stranded as e:
+            sys.exit("!! tags were applied, renaming failed: %s" % e)
+        except OSError as e:
+            data["renames_done"] = False
+            write_json(bpath, data)
+            sys.exit("!! tags were applied, but no file was renamed: %s" % e)
+        journal = read_journal(bdir)
+        moved = dict(pairs)
+        journal.update({planned: {"now": moved[now], "album": digest}
+                        for now, (planned, digest) in origin.items() if now in moved})
+        write_json(os.path.join(bdir, JOURNAL), {"files": journal})
+        data["renames_done"] = True
+        write_json(bpath, data)
+        log("Renamed %s" % count(len(pairs), "file"))
 
 if __name__ == "__main__":
     main()

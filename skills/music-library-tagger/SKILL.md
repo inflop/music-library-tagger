@@ -4,8 +4,8 @@ description: >
   Clean up an artist's album collection (MP3/ID3, FLAC, Ogg/Opus, M4A) for a self-hosted music
   server such as Navidrome: correct album names, release years, track titles,
   genres, multi-disc numbering (disc 1/2/3…), album artist, and cover art
-  (embedded + cover.jpg), verifying facts against public sources (MusicBrainz /
-  Cover Art Archive / discography info). Run it inside a folder that holds one
+  (embedded + cover.jpg), and wrong track file names, verifying facts against public sources
+  (MusicBrainz / Cover Art Archive / discography info). Run it inside a folder that holds one
   band's albums. It analyzes current tags, asks a few decisions, writes a
   reviewable Markdown plan, and applies it reversibly. Use when the user wants
   to "fix tags", "organize albums for Navidrome/Plex/Jellyfin", "add covers",
@@ -18,8 +18,8 @@ Turn a messy single-artist album folder into a clean, consistent library that a
 music server (Navidrome, Plex, Jellyfin, Subsonic…) displays correctly.
 
 **Golden rules**
-- **Never touch the audio stream** — only tags (ID3 for MP3, Vorbis comments for FLAC and Ogg, MP4 atoms for M4A) and
-  artwork. Other audio formats (wav, wv, ape, mp4/m4b…) are not supported: `analyze.py` lists
+- **Never touch the audio stream** — only tags (ID3 for MP3, Vorbis comments for FLAC and Ogg, MP4 atoms for M4A),
+  artwork and, only when the user says yes, track file names. Other audio formats (wav, wv, ape, mp4/m4b…) are not supported: `analyze.py` lists
   them as skipped — tell the user, and never try to tag them by hand.
 - **Always back up first** (`apply_plan.py` backs up every text tag and every embedded
   cover before any change, so a restore brings back the user's original covers too;
@@ -60,7 +60,8 @@ dimensions, and beware "front" scans that are really 2:1 gatefold spreads.
 
 Summarize for the user what's wrong: inconsistent/garbage album names, wrong/missing
 years, empty disc numbers on multi-disc sets, missing/embedded covers, genre spread,
-junk comments, title glitches (double spaces, backslashes, casing).
+junk comments, title glitches (double spaces, backslashes, casing), and file names that are
+wrong or inconsistent (wrong number, wrong or misspelled title, mixed layouts).
 
 ## Phase 2 — Ask the decisions
 
@@ -106,6 +107,34 @@ id3_version=3, cover flags, move_images_mode). The plan is the same for every fo
 and `strip_frames` takes ID3 ids (`COMM`, `TENC`…) which are mapped to their Vorbis
 fields for FLAC and Ogg and to MP4 atoms for M4A.
 
+## Phase 4b — File names
+
+Preview the names the verified data would give (nothing is written):
+`python "$SKILL/scripts/apply_plan.py" --plan "<ROOT>/.music-tagger/plan.json" --dry-run --preview-names "{nn}. {title}.{ext}"`
+
+If it lists no `rename:` lines, the names are already right: say nothing more. Otherwise show the
+user a `current name -> proposed name` table and ask with `AskUserQuestion` whether to rename, and
+with which pattern:
+1. `{nn}. {title}.{ext}` (Recommended), e.g. `11. I Cried for You.mp3`
+2. `{nn} - {title}.{ext}`
+3. `{nn} {title}.{ext}`
+4. "Keep current names"
+
+A custom pattern comes in through "Other"; it uses `{nn}`, `{title}`, `{ext}` and ends in `.{ext}`.
+**Only after a yes**, set `options.rename_pattern` in plan.json to the chosen pattern, preview it
+again if it is not the one already shown, and record it in the Markdown plan. Without that option
+no file is renamed.
+
+The script builds every name from `track` and `title`, so never rename files by hand. The number
+is padded to the disc's track count (`02`, `002` from 100 tracks); put the disc's full count in
+`track_total` even if files are missing. A same-named `.lrc` follows its track. If the preview
+warns about playlists or `.cue` files, tell the user they are not edited and may stop working.
+If it reports colliding names, fix the plan data or choose another pattern.
+
+Once a pilot has renamed files, **do not edit those albums in plan.json before the full run**: the
+script stops if you do. To correct something, `--restore` the pilot's backup, edit, and run again.
+If you analyze the library again and build a new plan, delete `<ROOT>/.music-tagger/renamed.json`.
+
 ## Phase 5 — Covers
 
 For each album, pick the best front:
@@ -145,7 +174,7 @@ Last step. Ask the user with `AskUserQuestion`, with these options (the first on
    `<ROOT>/PLAN-TAGI.md`. This also removes the tag backups, so **undo (`--restore`) is no longer
    possible** after this. Say so explicitly in the question.
 2. **"Delete working files, keep backups"**: remove `analysis.json`, `plan.json`, `covers/`, the
-   preview/contact sheet (if saved to disk) and `PLAN-TAGI.md`. Keep `tags_backup_*.json` and
+   preview/contact sheet (if saved to disk), `renamed.json` and `PLAN-TAGI.md`. Keep `tags_backup_*.json` and
    `tags_backup_*_art/`, so undo still works.
 3. **"Keep everything"**: remove nothing.
 
@@ -159,9 +188,11 @@ undo is no longer available.
 ## Restore
 
 `python "$SKILL/scripts/apply_plan.py" --restore "<ROOT>/.music-tagger/tags_backup_<ts>.json"`
-reverts text tags and re-embeds the artwork each file originally had (add `--dry-run` first to
+reverts text tags, gives renamed files their old names back and re-embeds the artwork each file originally had (add `--dry-run` first to
 preview it: nothing is changed and the entries that would fail are listed), read from the
 `tags_backup_<ts>_art/` folder written next to the backup — keep the two together.
 (Copied/moved image files and `cover.jpg` are logged but not auto-deleted — remove them
 manually if needed. Prefer `move_images_mode: "copy"` unless the user explicitly wants
 files moved.)
+After several runs (a pilot, then the full plan) restore the **newest backup first**. Phase 8's
+"Delete working files" option also removes `.music-tagger/renamed.json`.

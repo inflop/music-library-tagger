@@ -6,6 +6,13 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Track file names can be corrected (#26). When names do not match the verified data, the skill
+  shows the proposed names and asks before renaming; `options.rename_pattern` in `plan.json`
+  (default suggestion `{nn}. {title}.{ext}`) and `apply_plan.py --dry-run --preview-names PATTERN`.
+  Renames are recorded in the backup and undone by `--restore`, a same-named `.lrc` follows its
+  track, and nothing is ever overwritten.
+
 ## [1.3.0] - 2026-12-23
 
 ### Changed
