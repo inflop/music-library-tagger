@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-28
+
 ### Added
 - Track file names can be corrected (#26). When names do not match the verified data, the skill
   shows the proposed names and asks before renaming; `options.rename_pattern` in `plan.json`
